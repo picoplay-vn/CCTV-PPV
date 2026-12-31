@@ -9,6 +9,12 @@ struct Config { cameras: Vec<Camera>, dark: bool }
 impl Default for Config { fn default() -> Self { Self { cameras: vec![], dark: false } } }
 fn config_path() -> PathBuf { dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("cctv-ppv").join("config.json") }
 fn recordings_dir() -> PathBuf { dirs::video_dir().unwrap_or_else(|| PathBuf::from(".")).join("CCTV-PPV") }
+fn ffmpeg_path() -> PathBuf {
+    std::env::current_exe().ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("ffmpeg.exe")))
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("ffmpeg"))
+}
 fn load() -> Config { std::fs::read(config_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
 fn save(c: &Config) { let p=config_path(); if let Some(d)=p.parent() { let _=std::fs::create_dir_all(d); } if let Ok(b)=serde_json::to_vec_pretty(c) { let _=std::fs::write(p,b); } }
 
@@ -28,7 +34,7 @@ struct Stream { child: Child, rx: Receiver<Vec<u8>>, texture: Option<TextureHand
 impl Stream {
     fn start(url: &str) -> Result<Self,String> {
         if url.is_empty() { return Err("Nhập URL RTSP/HTTP trong Thiết bị".into()) }
-        let mut child=Command::new("ffmpeg").args(["-loglevel","error","-rtsp_transport","tcp","-i",url,"-an","-vf","fps=8,scale=640:360","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn().map_err(|e|format!("Không mở được FFmpeg: {e}"))?;
+        let mut child=Command::new(ffmpeg_path()).args(["-loglevel","error","-rtsp_transport","tcp","-i",url,"-an","-vf","fps=8,scale=640:360","-pix_fmt","rgb24","-f","rawvideo","pipe:1"]).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null()).spawn().map_err(|e|format!("Không mở được FFmpeg: {e}"))?;
         let mut out=child.stdout.take().ok_or("Không đọc được video")?; let (tx,rx)=mpsc::sync_channel(2);
         thread::spawn(move || { loop { let mut frame=vec![0;640*360*3]; if out.read_exact(&mut frame).is_err() || tx.send(frame).is_err() { break; } } });
         Ok(Self { child, rx, texture:None, last_frame:None })
@@ -45,7 +51,7 @@ impl App {
     fn scan(&mut self) { let (tx,rx)=mpsc::channel(); self.scan_rx=Some(rx); self.status="Đang quét ONVIF...".into(); thread::spawn(move||{let _=tx.send(discover());}); }
     fn record(&mut self) { if let Some(mut child)=self.recording.take() { let _=child.kill();let _=child.wait();self.status="Đã dừng ghi".into(); return }
         let Some(c)=self.config.cameras.get(self.selected) else {return}; if c.url.is_empty() {self.status="Camera chưa có URL".into();return} let dir=recordings_dir();let _=std::fs::create_dir_all(&dir);let path=dir.join(format!("camera-{}-{}.mkv",self.selected,chrono_stamp()));
-        match Command::new("ffmpeg").args(["-y","-loglevel","error","-rtsp_transport","tcp","-i",&c.url,"-c","copy"]).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {Ok(p)=>{self.recording=Some(p);self.status=format!("Đang ghi: {}",path.display())},Err(e)=>self.status=format!("Không ghi được: {e}")}
+        match Command::new(ffmpeg_path()).args(["-y","-loglevel","error","-rtsp_transport","tcp","-i",&c.url,"-c","copy"]).arg(&path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {Ok(p)=>{self.recording=Some(p);self.status=format!("Đang ghi: {}",path.display())},Err(e)=>self.status=format!("Không ghi được: {e}")}
     }
     fn refresh_files(&mut self) {self.playback_files=std::fs::read_dir(recordings_dir()).ok().into_iter().flatten().filter_map(|x|x.ok().map(|v|v.path())).filter(|p|p.extension().is_some_and(|e|e=="mkv")).collect();self.playback_files.sort();self.playback_files.reverse();}
     fn open_playback(&mut self,p:PathBuf) {self.playback=Some(p.clone());self.stream=None;match Stream::start(&p.to_string_lossy()){Ok(s)=>{self.stream=Some(s);self.status=String::new()},Err(e)=>self.status=e}}

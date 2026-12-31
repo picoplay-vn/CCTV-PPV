@@ -1,2 +1,6 @@
 /target/
 *.log
+/dist/
+/output/
+/ffmpeg-extracted/
+/ffmpeg.zip
